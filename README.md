@@ -4,6 +4,12 @@ This repository holds firmware images for the borewell pump and tank controller
 (ESP32-S3-N16R8 board: 16 MB flash, 8 MB PSRAM). Each version is published as a
 GitHub Release. The source code is not kept here.
 
+## Dashboard
+
+The pump and tank dashboard is `index.html` in this repo. With GitHub Pages turned on it runs at
+https://sivan88.github.io/Borewellpump-Firmware-/ . It holds no passwords: you type the broker login
+when you connect, and the page never stores the password.
+
 ## What is in each release
 
 | File | Use |

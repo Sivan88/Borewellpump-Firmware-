@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Borewell pump and tank dashboard</title>
+<meta name="claude:search" content="A live dashboard for a farm borewell pump and water tank, linked to an ESP32 controller over WiFi through an MQTT broker. Shows a large tank gauge, pump state, motor currents, supply health, alarms and night fill history, with confirmed remote commands and over-the-air firmware updates with progress. Includes a demo mode that simulates the controller. Similar to a SCADA or HMI screen for a pump station.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1720);--ink:light-dark(#0b1f2e,#e6eff6);--mut:light-dark(#4b5f6e,#9db2c2);--line:light-dark(#d6e1e9,#24394a);--pan:light-dark(#f2f6f9,#122332);--band:light-dark(#1373b8,#0f4c7d);--water:#7fd0ff;--wd:light-dark(#2b86cf,#3d9de6);--acc:#e4572e;--warn:light-dark(#a86200,#f0a640)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big,.num{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:600;line-height:1.05}
+h2{font-size:28px;margin:0 0 12px}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+button,input,select{font:inherit;font-size:16px}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.pri{background:var(--wd);border-color:var(--wd);color:#fff}
+button.stop{background:var(--acc);border-color:var(--acc);color:#fff}
+input,select{min-height:44px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%}
+label{display:block;font-size:14px;color:var(--mut);margin-bottom:4px}
+/* band */
+.band{background:var(--band);color:#fff}
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding-top:16px}
+.top h1{font-size:34px;margin:0}
+.tabs{display:flex;gap:6px;background:rgba(255,255,255,.14);padding:4px;border-radius:10px}
+.tabs button{background:transparent;border:0;color:#fff}
+.tabs button[aria-pressed=true]{background:#fff;color:#0b3a5c}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:15px;padding:4px 12px;border-radius:99px;background:rgba(0,0,0,.2)}
+.dot{width:10px;height:10px;border-radius:50%;background:#bcc8d1}
+.dot.on{background:#7fffd0}.dot.bad{background:var(--acc)}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:28px;align-items:center;padding:18px 0 30px}
+#tank{width:100%;height:auto;max-height:420px;display:block}
+.big{font-size:clamp(56px,9vw,96px)}
+.sub{font-size:20px;opacity:.9}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:18px}
+.fact{background:rgba(255,255,255,.12);border-radius:10px;padding:10px 12px}
+.fact b{display:block;font-family:"Barlow Condensed";font-size:24px;font-weight:600;line-height:1.1}
+.fact span{font-size:13px;opacity:.85}
+.pstate{display:inline-flex;align-items:center;gap:10px;font-size:22px;font-weight:600;margin-top:14px}
+.qa{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.qa button{background:#fff;color:#0b3a5c;border:0}
+.qa button.stop{background:var(--acc);color:#fff}
+.note{font-size:14px;opacity:.85;margin-top:10px}
+/* sections */
+section{padding:30px 0;border-bottom:1px solid var(--line)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.card{background:var(--pan);border-radius:12px;padding:18px}
+.card h3{margin:0 0 10px;font-size:18px}
+.row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);font-size:15px}
+.row:last-child{border:0}.row span:first-child{color:var(--mut)}
+.bar{height:22px;background:var(--line);border-radius:6px;position:relative;overflow:hidden;margin:4px 0 12px}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--wd);border-radius:6px}
+.bar em{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);opacity:.5}
+.bl{display:flex;justify-content:space-between;font-size:14px}
+.alarm{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border-radius:10px;margin-bottom:8px;background:var(--pan);border-inline-start:5px solid var(--warn)}
+.alarm.trip{border-color:var(--acc)}
+.alarm b{display:block}.alarm small{color:var(--mut)}
+.log{max-height:300px;overflow:auto;font-size:14px}
+.log div{padding:6px 0;border-bottom:1px solid var(--line)}
+.log time{color:var(--mut);margin-inline-end:8px}
+.hist{display:flex;align-items:flex-end;gap:6px;height:170px;padding-top:10px}
+.hist div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:12px;color:var(--mut)}
+.hist i{width:100%;background:var(--wd);border-radius:5px 5px 0 0;min-height:2px}
+.hist i.cut{background:var(--warn)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:start;padding:8px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:end}
+.acks{font-size:14px;margin-top:12px}
+.acks div{padding:6px 0;border-bottom:1px solid var(--line)}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:13px;background:var(--line)}
+.tag.ok{background:var(--wd);color:#fff}.tag.no{background:var(--acc);color:#fff}
+.sim{display:flex;flex-wrap:wrap;gap:8px}
+.ov{position:fixed;inset:0;background:rgba(5,15,25,.6);display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+.ov.show{display:flex}
+.dlg{background:var(--bg);color:var(--ink);border-radius:14px;padding:22px;max-width:520px;width:100%}
+.dlg pre{background:var(--pan);padding:10px;border-radius:8px;font-size:13px}
+.dlg .ctl{justify-content:flex-end;margin:16px 0 0}
+.muted{color:var(--mut);font-size:14px}
+.warnbox{background:var(--pan);border-inline-start:5px solid var(--warn);padding:10px 14px;border-radius:8px;font-size:15px;margin-bottom:14px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.fan{transform-origin:center;transform-box:fill-box}
+.running .fan{animation:spin 1.2s linear infinite}
+@media(prefers-reduced-motion:reduce){.running .fan{animation:none}}
+@media(max-width:860px){.hero,.grid2{grid-template-columns:minmax(0,1fr)}.grid3{grid-template-columns:minmax(0,1fr)}.form{grid-template-columns:repeat(2,minmax(0,1fr))}#tank{max-height:300px}}
+@media(max-width:600px){table{font-size:13px}.facts{grid-template-columns:repeat(2,minmax(0,1fr))}.top h1{font-size:28px}}
+</style>
+</head>
+<body>
+<div class="band">
+ <div class="wrap">
+  <div class="top">
+   <h1>Borewell and tank</h1>
+   <span class="pill"><span class="dot" id="cdot"></span><span id="ctext">Demo</span></span>
+   <div class="tabs" role="group" aria-label="Data source">
+    <button id="tDemo" aria-pressed="true">Demo</button>
+    <button id="tLive" aria-pressed="false">Live</button>
+   </div>
+  </div>
+  <div class="hero">
+   <svg id="tank" viewBox="0 0 340 330" role="img" aria-label="Tank level"></svg>
+   <div>
+    <div class="big" id="pct">--%</div>
+    <div class="sub" id="lit">-- litres of 50,000</div>
+    <div class="pstate" id="pstate">Pump --</div>
+    <div class="facts" id="facts"></div>
+    <div class="qa">
+     <button id="qStart">Start pump</button>
+     <button id="qStop" class="stop">Stop pump</button>
+    </div>
+    <div class="note" id="stale"></div>
+   </div>
+  </div>
+ </div>
+</div>
+
+<main class="wrap">
+ <section>
+  <div class="grid3">
+   <div class="card">
+    <h3>Motor current</h3>
+    <div id="amps"></div>
+    <div class="muted">Line marks 7.6 A estimated full load current</div>
+   </div>
+   <div class="card">
+    <h3>Supply and selectors</h3>
+    <div id="supply"></div>
+   </div>
+   <div class="card">
+    <h3>Controller</h3>
+    <div id="ctrl"></div>
+   </div>
+  </div>
+ </section>
+
+ <section>
+  <div class="grid2">
+   <div>
+    <h2 id="alHead">No active alarms</h2>
+    <div id="alarms"></div>
+    <button id="reset" disabled>Reset latched trips</button>
+   </div>
+   <div>
+    <h2>Event log</h2>
+    <div class="log" id="log"></div>
+   </div>
+  </div>
+ </section>
+
+ <section>
+  <h2 id="hHead">Night fills</h2>
+  <div class="hist" id="hist"></div>
+  <div class="scroll"><table id="htab"><thead><tr><th>Night</th><th>Start to end</th><th>Litres</th><th>Run time</th><th>Flow</th><th>Ended by</th></tr></thead><tbody></tbody></table></div>
+ </section>
+
+ <section>
+  <h2>Controls</h2>
+  <p class="muted">Every command asks you to confirm first. The board checks it against its interlocks and can refuse. The hardwired stop button and overload relay always win.</p>
+  <div class="ctl">
+   <button id="cStart" class="pri">Start pump</button>
+   <button id="cStop" class="stop">Stop pump</button>
+   <button id="cAuto">Turn auto fill off</button>
+   <button id="cOver">Allow tonight's late start</button>
+  </div>
+  <div class="form">
+   <div><label for="ws">Fill window start</label><input id="ws" type="time" value="22:00"></div>
+   <div><label for="we">Fill window end</label><input id="we" type="time" value="05:00"></div>
+   <div><label for="sb">Start fill below (%)</label><input id="sb" type="number" min="10" max="92" value="85"></div>
+   <div><label for="sa">Stop fill at (%)</label><input id="sa" type="number" min="20" max="94" value="90"></div>
+  </div>
+  <div class="ctl" style="margin-top:12px"><button id="cSet">Send settings</button></div>
+  <div class="acks" id="acks"></div>
+ </section>
+
+ <section id="fwSec">
+  <h2 id="fwHead">Firmware</h2>
+  <div class="grid2">
+   <div class="card">
+    <h3>On the board</h3>
+    <div id="fwNow"></div>
+    <div class="bl" style="margin-top:14px"><span id="otaState">No update running</span><span id="otaPct" class="num"></span></div>
+    <div class="bar"><i id="otaBar" style="width:0%"></i></div>
+    <div class="muted" id="otaMsg"></div>
+   </div>
+   <div class="card">
+    <h3>New version</h3>
+    <div class="form" style="grid-template-columns:minmax(0,1fr) auto">
+     <div><label for="repo">GitHub repository</label><input id="repo" placeholder="your-name/borewell-fw" autocomplete="off"></div>
+     <div><button id="fwCheck" type="button">Check</button></div>
+    </div>
+    <div style="margin-top:10px"><label for="fv">Version</label><input id="fv" placeholder="1.0.1" autocomplete="off"></div>
+    <div style="margin-top:10px"><label for="fu">Firmware .bin address</label><input id="fu" placeholder="https://github.com/.../releases/download/v1.0.1/BorewellController.ino.bin" autocomplete="off"></div>
+    <div style="margin-top:10px"><label for="fs">SHA-256</label><input id="fs" placeholder="64 hex characters" autocomplete="off"></div>
+    <div class="ctl" style="margin-top:12px"><button id="fwUp" class="pri">Update firmware</button></div>
+    <div class="muted" id="fwWhy"></div>
+   </div>
+  </div>
+ </section>
+
+ <section id="simSec">
+  <h2>Demo controls</h2>
+  <p class="muted">The demo simulates your board. Its clock runs 60 times faster, so one second here is one minute at the farm. It starts just before tonight's fill window.</p>
+  <div class="sim">
+   <button id="sCut">Cut TNEB supply</button>
+   <button id="sDry">Make the borewell run dry</button>
+   <button id="sCo">Move changeover to VFD feeder</button>
+   <button id="sMan">Switch selector to MANUAL</button>
+   <button id="sUse">Use 10,000 L now</button>
+   <button id="sDay">Skip to 07:00</button>
+   <button id="sFail">Make the next update fail its self test</button>
+  </div>
+ </section>
+
+ <section id="liveSec" hidden>
+  <h2>Live connection</h2>
+  <div class="warnbox" id="liveNote">Live mode connects to your MQTT broker over secure WebSockets, the same broker the board reaches through the Jio WiFi router. It works from your own copy of this page, opened from your computer or hosted on GitHub Pages. Inside Claude the page cannot reach outside servers, so only the demo runs here.</div>
+  <form id="cf" class="form" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+   <div style="grid-column:1/-1"><label for="url">Broker WebSocket address</label><input id="url" placeholder="wss://your-id.ala.region.emqxsl.com:8084/mqtt" autocomplete="off"></div>
+   <div><label for="user">Dashboard username</label><input id="user" autocomplete="username"></div>
+   <div><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password"></div>
+   <div><label for="base">Device topic base</label><input id="base" value="farm/tvl1/bw1"></div>
+   <div><button class="pri" id="conn" type="submit" style="width:100%">Connect</button></div>
+  </form>
+  <p class="muted">Address, username and topic base are remembered in this browser. The password is never stored.</p>
+ </section>
+ <p class="muted" style="padding:20px 0">Message format follows the farm pump MQTT spec for firmware 1.1.1 (WiFi, firmware updates, power resume). Demo values are simulated.</p>
+</main>
+
+<div class="ov" id="ov" role="dialog" aria-modal="true" aria-labelledby="dT">
+ <div class="dlg">
+  <h2 id="dT">Confirm</h2>
+  <p id="dB"></p>
+  <pre id="dJ"></pre>
+  <div class="ctl"><button id="dNo">Cancel</button><button id="dYes" class="pri">Send</button></div>
+ </div>
+</div>
+
+<script src="https://unpkg.com/mqtt@5.17.0/dist/mqtt.min.js" defer></script>
+<script>
+{
+const $=i=>document.getElementById(i);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CAP=50000, FLC=7.6;
+const NAMES={DRY_RUN:'Dry run',NO_LEVEL_RISE:'Level not rising',PHASE_FAIL:'Phase failure',VOLT_LOW:'Low voltage',VOLT_HIGH:'High voltage',OVERLOAD:'Overload trip',SENSOR_FAULT:'Level sensor fault',FLOAT_MISMATCH:'Float and sensor disagree',POWER_FAIL:'TNEB supply lost',POWER_RESTORED:'TNEB supply back',CHANGEOVER_MOVED:'Changeover moved',MAX_RUNTIME:'Max run time reached',LOW_BATTERY:'Controller battery low',READINESS:'21:00 readiness check',FILL_SKIPPED:'Fill not started',SUPPLY_UNSTABLE:'Supply unstable, auto restart stopped',SELECTOR_MANUAL:'Selector in MANUAL',HH_FLOAT:'High-high float tripped'};
+const ENDS={target:'Reached stop level',hh_float:'High-high float',window_end:'Window ended',max_run:'Max run time',fault:'Fault trip',remote_stop:'Remote stop',power_fail:'Power cut',local_stop:'Local stop'};
+let S={tel:null,status:null,alarms:[],log:[],history:[],config:null,acks:[],last:0,ota:null};
+let src='demo', client=null, sim=null, pendingCmd=null;
+
+const fmtT=ts=>{const d=new Date(ts*1000);return d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})};
+const fmtD=ts=>{const d=new Date(ts*1000);return d.toLocaleDateString([], {day:'numeric',month:'short'})};
+const fmtDur=s=>{s=Math.round(s);const h=Math.floor(s/3600),m=Math.round(s%3600/60);return h?h+' h '+m+' min':m+' min'};
+const nf=n=>Math.round(n).toLocaleString('en-IN');
+const ago=t=>{const a=Math.max(0,Date.now()/1000-t);return a<90?'just now':fmtDur(a)+' ago'};
+
+function tankSVG(p,running,hh,ll){
+ const x=40,w=220,top=40,h=240,y0=top+h, lvl=Math.max(0,Math.min(100,p||0)), wy=y0-h*lvl/100;
+ const mark=(v,t)=>{const y=y0-h*v/100;return `<line x1="${x+w}" x2="${x+w+14}" y1="${y}" y2="${y}" stroke="#fff" stroke-width="2"/><text x="${x+w+18}" y="${y+5}" fill="#fff" font-size="14" font-family="Barlow">${t}</text>`};
+ return `<defs><clipPath id="cl"><rect x="${x}" y="${top}" width="${w}" height="${h}" rx="6"/></clipPath></defs>
+ <ellipse cx="${x+w/2}" cy="${y0}" rx="${w/2}" ry="16" fill="rgba(0,0,0,.18)"/>
+ <g clip-path="url(#cl)"><rect x="${x}" y="${top}" width="${w}" height="${h}" fill="rgba(255,255,255,.08)"/>
+ <rect x="${x}" y="${wy}" width="${w}" height="${y0-wy+2}" style="fill:var(--water)" opacity=".92"/>
+ <path d="M${x} ${wy} q ${w/8} -6 ${w/4} 0 t ${w/4} 0 t ${w/4} 0 t ${w/4} 0" fill="none" stroke="#fff" stroke-width="2" opacity=".7"/></g>
+ <rect x="${x}" y="${top}" width="${w}" height="${h}" rx="6" fill="none" stroke="#fff" stroke-width="3"/>
+ <ellipse cx="${x+w/2}" cy="${top}" rx="${w/2}" ry="14" style="fill:var(--band)" stroke="#fff" stroke-width="3"/>
+ ${mark(95,'HH 95%')}${mark(90,'Stop 90%')}${mark(85,'Start 85%')}${mark(10,'LL 10%')}
+ <circle cx="${x+w-18}" cy="${y0-h*0.95}" r="6" style="fill:${hh?'var(--acc)':'#fff'}"/><circle cx="${x+w-18}" cy="${y0-h*0.10}" r="6" style="fill:${ll?'var(--acc)':'#fff'}"/>
+ <g class="${running?'running':''}"><path d="M${x+w/2} ${y0+28} v-14" stroke="#fff" stroke-width="4"/>
+ <circle cx="${x+w/2}" cy="${y0+36}" r="12" fill="none" stroke="#fff" stroke-width="3"/>
+ <path class="fan" d="M${x+w/2-7} ${y0+36}h14M${x+w/2} ${y0+29}v14" stroke="#fff" stroke-width="3"/></g>
+ <text x="${x}" y="${top-22}" fill="#fff" font-size="15" font-family="Barlow">50,000 L tank, 3 m from panel</text>`;
+}
+
+const rows=a=>a.map(([k,v])=>`<div class="row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
+const PS={running:'Running',stopped:'Stopped',starting:'Starting',tripped:'Tripped'};
+const CO={borewell:'Borewell',vfd:'VFD feeder',off:'Off'};
+
+function render(){
+ const t=S.tel, on=src==='demo'||(S.status&&S.status.online);
+ const can=src==='demo'||!!(client&&client.connected&&on);
+ ['qStart','qStop','cStart','cStop','cAuto','cOver','cSet','reset'].forEach(i=>$(i).disabled=!can||!t);
+ // connection pill
+ const cd=$('cdot'),ct=$('ctext');
+ if(src==='demo'){const off=S.status&&S.status.online===false;cd.className='dot '+(off?'bad':'on');ct.textContent=off?'Demo board restarting':'Demo, simulated board'+(S.status&&S.status.fw?', fw '+S.status.fw:'')}
+ else if(!client||!client.connected){cd.className='dot bad';ct.textContent='Not connected'}
+ else if(S.status&&S.status.online===false){cd.className='dot bad';ct.textContent='Board offline'}
+ else {cd.className='dot on';ct.textContent='Board online'+(S.status&&S.status.fw?', fw '+S.status.fw:'')}
+ if(!t){$('tank').innerHTML=tankSVG(0);$('pct').textContent='--%';$('lit').textContent='No data from the board yet';renderFw(false);return renderLists()}
+ const L=t.level||{},P=t.pump||{},run=P.state==='running'||P.state==='starting';
+ $('tank').innerHTML=tankSVG(L.pct,run,t.float&&t.float.hh,t.float&&t.float.ll);
+ $('pct').textContent=(L.pct!=null?L.pct.toFixed(0):'--')+'%';
+ $('lit').textContent=(L.litres!=null?nf(L.litres):'--')+' litres of '+nf(CAP)+(L.ok===false?', sensor fault':'');
+ $('pstate').innerHTML=`<span class="dot ${run?'on':P.state==='tripped'?'bad':''}"></span>Pump ${esc(PS[P.state]||P.state||'--')}${run&&P.run_s!=null?', '+esc(fmtDur(P.run_s)):''}${!run&&P.resume_pending?', will resume when supply is back':''}`;
+ const flow=t.flow_lpm!=null&&run?nf(t.flow_lpm)+' L/min':'--';
+ $('facts').innerHTML=[[flow,'Flow'],[CO[t.co]||t.co||'--','Changeover'],[t.mode==='auto'?'AUTO':'MANUAL','Selector'],[t.auto_fill?'On':'Off','Auto fill'],[t.supply&&t.supply.ok?'Healthy':'No supply','TNEB 3-phase'],[t.ts?fmtT(t.ts):'--','Last update']].map(([b,s])=>`<div class="fact"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+ const I=t.i||[0,0,0];
+ $('amps').innerHTML=['R','Y','B'].map((n,k)=>{const a=+I[k]||0;return `<div class="bl"><span>${n} phase</span><span class="num">${a.toFixed(1)} A</span></div><div class="bar"><i style="width:${Math.min(100,a*10)}%"></i><em style="left:${FLC*10}%"></em></div>`}).join('');
+ const sp=t.supply||{};
+ $('supply').innerHTML=rows([['TNEB supply',sp.ok?'Healthy':'Not available'],['Phases R Y B',(sp.ph||[0,0,0]).map(x=>x?'on':'off').join(' ')],['Voltage',sp.v?sp.v+' V':'not measured'],['Changeover',CO[t.co]||t.co],['Selector',t.mode==='auto'?'AUTO':'MANUAL'],['Float HH / LL',(t.float&&t.float.hh?'tripped':'normal')+' / '+(t.float&&t.float.ll?'tripped':'normal')]]);
+ const b=t.bat||{},n=t.net||{};
+ $('ctrl').innerHTML=rows([['Power',b.on_mains?'Mains, battery charging':'On battery'],['Battery',b.v!=null?b.v.toFixed(1)+' V':'--'],['WiFi signal',n.rssi?n.rssi+' dBm, '+(n.rssi>-60?'good':n.rssi>-72?'fair':'weak'):'--'],['Last seen',S.last?ago(S.last):'--'],['Uptime',t.up_s!=null?fmtDur(t.up_s):'--'],['Sensor current',L.mA!=null?L.mA.toFixed(1)+' mA':'--'],['Learned flow',S.config&&S.config.learned_lpm?nf(S.config.learned_lpm)+' L/min':'--']]);
+ // stale
+ const age=Date.now()/1000-(S.last||0);
+ $('stale').textContent=src==='live'&&S.last&&age>180?'No data for '+fmtDur(age)+'. Values shown are the last received.':'';
+ // controls state
+ $('qStart').disabled=$('cStart').disabled=!can||run;
+ $('qStop').disabled=$('cStop').disabled=!can||!run;
+ $('cAuto').textContent=t.auto_fill?'Turn auto fill off':'Turn auto fill on';
+ $('reset').disabled=!can||!S.alarms.some(a=>a.latched);
+ renderFw(can);
+ renderLists();
+}
+function renderLists(){
+ $('alHead').textContent=S.alarms.length?S.alarms.length+(S.alarms.length>1?' active alarms':' active alarm'):'No active alarms';
+ $('alarms').innerHTML=S.alarms.map(a=>`<div class="alarm ${a.sev==='trip'?'trip':''}"><div><b>${esc(NAMES[a.code]||a.code)}</b><small>Since ${esc(a.since?fmtT(a.since):'--')}${a.latched?', needs reset':''}${a.msg?'. '+esc(a.msg):''}</small></div></div>`).join('');
+ $('log').innerHTML=S.log.slice(0,80).map(e=>`<div><time>${esc(fmtD(e.ts))} ${esc(fmtT(e.ts))}</time>${esc(e.text)}</div>`).join('')||'<div class="muted">Nothing yet</div>';
+ const H=S.history.slice(-14);
+ const mx=Math.max(CAP*0.5,...H.map(h=>h.litres||0));
+ $('hist').innerHTML=H.map(h=>`<div title="${esc(nf(h.litres))} L"><span>${esc(Math.round((h.litres||0)/1000))}k</span><i class="${h.end_reason==='target'||h.end_reason==='hh_float'?'':'cut'}" style="height:${Math.max(1,(h.litres||0)/mx*100)}%"></i><span>${esc(fmtD(h.start_ts))}</span></div>`).join('');
+ const tot=H.reduce((s,h)=>s+(h.litres||0),0);
+ $('hHead').textContent=H.length?`Night fills: ${nf(tot)} litres over the last ${H.length}`:'Night fills';
+ $('htab').tBodies[0].innerHTML=H.slice().reverse().map(h=>`<tr><td>${esc(fmtD(h.start_ts))} ${esc(fmtT(h.start_ts))}</td><td>${esc(Math.round(h.start_pct))}% to ${esc(Math.round(h.end_pct))}%</td><td>${esc(nf(h.litres))}</td><td>${esc(fmtDur(h.run_s))}</td><td>${esc(nf(h.flow_lpm))} L/min</td><td>${esc(ENDS[h.end_reason]||h.end_reason)}</td></tr>`).join('');
+ $('acks').innerHTML=S.acks.slice(0,6).map(a=>`<div><span class="tag ${a.result==='done'||a.result==='accepted'?'ok':a.result==='rejected'||a.result==='failed'||a.result==='no reply'?'no':''}">${esc(a.result)}</span> ${esc(a.label)}${a.reason?': '+esc(a.reason):''}</div>`).join('');
+}
+
+const OTAS={idle:'No update running',downloading:'Downloading',verifying:'Checking SHA-256',rebooting:'Restarting into new firmware',success:'Update finished',failed:'Update failed',rolled_back:'Rolled back to the old firmware'};
+function fillWindowNow(){const c=S.config,t=S.tel;if(!c||!c.window||!t||!t.ts)return false;const d=new Date(t.ts*1000),m=d.getHours()*60+d.getMinutes(),h=x=>+x.slice(0,2)*60+ +x.slice(3,5),a=h(c.window.start),b=h(c.window.end);return a<b?m>=a&&m<b:m>=a||m<b}
+function fwInputsOk(){return /^[0-9A-Za-z.\-]{1,16}$/.test($('fv').value.trim())&&/^https:\/\//.test($('fu').value.trim())&&/^[0-9a-fA-F]{64}$/.test($('fs').value.trim())}
+function renderFw(can){
+ const st=S.status||{},o=S.ota||{};
+ $('fwHead').textContent=st.fw?'Firmware '+st.fw:'Firmware';
+ $('fwNow').innerHTML=rows([['Version',st.fw||'--'],['Build',st.build||'--'],['App slot',st.partition||'--'],['Board',st.online===false?'offline':st.online?'online':'--']]);
+ const busy=['downloading','verifying','rebooting'].includes(o.state);
+ $('otaState').textContent=(OTAS[o.state]||'No update running')+(o.target&&o.state!=='idle'?' ('+o.target+')':'');
+ $('otaPct').textContent=busy&&o.pct!=null&&o.pct>=0?o.pct+'%':'';
+ $('otaBar').style.width=(o.state==='success'?100:busy&&o.pct>0?o.pct:0)+'%';
+ $('otaBar').style.background=o.state==='failed'||o.state==='rolled_back'?'var(--acc)':'';
+ $('otaMsg').textContent=o.msg||'';
+ const P=S.tel&&S.tel.pump,run=P&&(P.state==='running'||P.state==='starting');
+ let why='';
+ if(!can)why='Connect to a board that is online first.';
+ else if(run)why='Stop the pump first. Updates are allowed only while it is stopped.';
+ else if(fillWindowNow())why='Inside the fill window. Updates are allowed outside it.';
+ else if(busy)why='An update is running.';
+ else if(!fwInputsOk())why='Enter a version, an https address and a 64-character SHA-256.';
+ else if($('fv').value.trim()===st.fw)why='The board already runs this version.';
+ $('fwUp').disabled=!!why;$('fwWhy').textContent=why||'Ready to send version '+$('fv').value.trim()+' to the board.';
+}
+['fv','fu','fs'].forEach(i=>$(i).addEventListener('input',()=>renderFw(src==='demo'||!!(client&&client.connected&&S.status&&S.status.online))));
+$('fwUp').onclick=()=>ask('ota',{url:$('fu').value.trim(),version:$('fv').value.trim(),sha256:$('fs').value.trim().toLowerCase()},'The board downloads this file into its spare firmware slot, checks the SHA-256 and restarts. The pump stays stopped while it restarts. If the new firmware cannot reach the broker within 3 minutes, the board goes back to the old one by itself.');
+$('fwCheck').onclick=async()=>{
+ // accept owner/name or a full github.com address (with or without .git, /releases etc.)
+ let repo=$('repo').value.trim().replace(/\.git$/i,'');
+ const m=repo.match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
+ if(m)repo=m[1]+'/'+m[2];
+ repo=repo.replace(/^\/+|\/+$/g,'');
+ if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){$('fwWhy').textContent='Enter the repository as owner/name or paste its github.com address.';return}
+ $('repo').value=repo;
+ try{localStorage.setItem('farmdash',JSON.stringify(Object.assign(JSON.parse(localStorage.getItem('farmdash')||'{}'),{repo})))}catch(e){}
+ $('fwWhy').textContent='Checking GitHub...';
+ try{
+  const r=await fetch('https://api.github.com/repos/'+repo+'/releases/latest',{headers:{Accept:'application/vnd.github+json'}});
+  if(r.status===404)throw new Error('no published release found for '+repo+' (check the spelling, it is case-sensitive)');
+  if(!r.ok)throw new Error('GitHub answered '+r.status);
+  const j=await r.json(),ver=String(j.tag_name||'').replace(/^v/i,'');
+  // the OTA app image only: skip the full-flash image and the boot files
+  const bins=(j.assets||[]).filter(x=>/\.bin$/i.test(x.name)&&!/full[-_]?flash|merged|factory|bootloader|partitions|boot_app0/i.test(x.name));
+  const a=bins.find(x=>x.name.indexOf(ver)>=0)||bins[0];
+  if(!a)throw new Error('no OTA .bin file in release '+(j.tag_name||'latest'));
+  $('fv').value=ver;$('fu').value=a.browser_download_url;
+  $('fs').value=a.digest&&/^sha256:/i.test(a.digest)?a.digest.slice(7).toLowerCase():'';
+  $('fwWhy').textContent='Found release '+ver+', file '+a.name+(a.digest?'':'. GitHub gave no SHA-256, so copy it from SHA256SUMS.txt in the release.');
+  render();
+  if(!a.digest)$('fwWhy').textContent='Found release '+ver+', file '+a.name+'. GitHub gave no SHA-256, so copy it from SHA256SUMS.txt in the release.';
+ }catch(err){
+  if(src==='demo'){
+   $('fv').value='9.9.9';$('fu').value='https://github.com/'+repo+'/releases/download/9.9.9/BorewellController-9.9.9.bin';$('fs').value='0'.repeat(64);render();
+   $('fwWhy').textContent='Could not reach GitHub ('+err.message+'). Pages inside Claude cannot reach outside sites, so these are sample values for the demo only. Open your own copy of the page to read your real release.';
+  }else $('fwWhy').textContent='Could not read GitHub: '+err.message+'. You can also type the version, address and SHA-256 by hand.';
+ }
+};
+
+// ingest a message (same path for demo and live)
+function ingest(kind,o){
+ if(kind==='telemetry'){S.tel=o;S.last=Date.now()/1000}
+ else if(kind==='status')S.status=o;
+ else if(kind==='ota')S.ota=o;
+ else if(kind==='alarms')S.alarms=Array.isArray(o.active)?o.active:[];
+ else if(kind==='history')S.history=Array.isArray(o.fills)?o.fills:[];
+ else if(kind==='config'){S.config=o;fillForm(o)}
+ else if(kind==='event'){
+  let text=o.type==='fill_report'?`Fill ended: ${Math.round(o.start_pct)}% to ${Math.round(o.end_pct)}%, ${nf(o.litres)} L in ${fmtDur(o.run_s)} (${ENDS[o.end_reason]||o.end_reason})`
+   :o.type==='alarm'?`${NAMES[o.code]||o.code} ${o.state==='cleared'?'cleared':'raised'}${o.msg?': '+o.msg:''}`
+   :(o.msg||o.code||o.type);
+  S.log.unshift({ts:o.ts||Date.now()/1000,text});
+ }
+ else if(kind==='ack'){
+  const a=S.acks.find(x=>x.id===o.id);
+  if(a){a.result=o.result;a.reason=o.reason||'';clearTimeout(a.timer);if(o.result==='accepted')a.timer=setTimeout(()=>{if(a.result==='accepted'){a.result='no reply';a.reason='accepted but not confirmed';renderLists()}},60000)}
+ }
+ render();
+}
+let formTouched=false;
+['ws','we','sb','sa'].forEach(i=>$(i).addEventListener('input',()=>formTouched=true));
+function fillForm(c){if(formTouched||!c)return;if(c.window){$('ws').value=c.window.start;$('we').value=c.window.end}if(c.start_below!=null)$('sb').value=c.start_below;if(c.stop_at!=null)$('sa').value=c.stop_at}
+
+// commands
+const LABEL={start:'Start pump',stop:'Stop pump',auto:'Auto fill',override_last_start:'Allow late start tonight',set:'Change settings',reset:'Reset latched trips',ota:'Update firmware'};
+function ask(op,args,body){
+ const cmd={v:1,id:'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),ts:Math.floor((src==='demo'&&sim?sim.now:Date.now())/1000),op,args:args||{},ttl:60};
+ pendingCmd=cmd;$('dT').textContent=LABEL[op];$('dB').textContent=body;$('dJ').textContent=JSON.stringify(cmd,null,1);
+ $('ov').classList.add('show');$('dYes').focus();
+}
+function closeDlg(){$('ov').classList.remove('show');pendingCmd=null}
+$('dNo').onclick=closeDlg;
+$('ov').addEventListener('keydown',e=>{if(e.key==='Escape')closeDlg()});
+$('dYes').onclick=()=>{
+ const c=pendingCmd;if(!c)return;closeDlg();
+ const a={id:c.id,label:LABEL[c.op]+(c.op==='auto'?(c.args.enable?' on':' off'):''),result:'sent',reason:''};
+ a.timer=setTimeout(()=>{if(a.result==='sent'){a.result='no reply';a.reason='the board did not answer in 20 s';renderLists()}},20000);
+ S.acks.unshift(a);renderLists();
+ if(src==='demo')sim.cmd(c);
+ else client.publish(base()+'/cmd',JSON.stringify(c),{qos:1,retain:false});
+};
+const startBody='The board starts the pump only if selector is AUTO, changeover is at BOREWELL, all three phases are healthy, no trip is latched and the tank is below the stop level.';
+$('qStart').onclick=$('cStart').onclick=()=>ask('start',{},startBody);
+$('qStop').onclick=$('cStop').onclick=()=>ask('stop',{},'The board opens the interposing relay and the pump stops. Auto fill will not restart it until the next window.');
+$('cAuto').onclick=()=>{const en=!(S.tel&&S.tel.auto_fill);ask('auto',{enable:en},en?'The board will fill the tank on its own inside the night window.':'The board will not start a night fill on its own until you turn this back on.')};
+$('cOver').onclick=()=>ask('override_last_start',{},'Lets tonight\'s fill start even if the board estimates it cannot finish by the window end. The max run time and all protections still apply.');
+$('reset').onclick=()=>ask('reset',{},'Clears latched trips such as dry run, so the pump can start again. Check the cause at the site first.');
+$('cSet').onclick=()=>{
+ const sb=+$('sb').value,sa=+$('sa').value,ws=$('ws').value,we=$('we').value;
+ if(!(sa>=20&&sa<=94&&sb>=10&&sb<=sa-2&&ws&&we)){S.acks.unshift({id:'x',label:'Settings not sent',result:'rejected',reason:'stop level must be 20 to 94% and start level at least 2% below it'});return renderLists()}
+ ask('set',{window:{start:ws,end:we},start_below:sb,stop_at:sa},'The board saves these settings and uses them from the next fill. The high-high float at 95% still stops the pump.');
+ formTouched=false;
+};
+
+// ---------- demo simulator ----------
+class Sim{
+ constructor(){
+  const d=new Date();d.setHours(21,48,0,0);this.now=d.getTime();this.boot=this.now-3*864e5;
+  this.s={resume:false,resumes:[],stab:0,pct:63,run:false,run_s:0,co:'borewell',mode:'auto',auto:true,cut:0,dry:false,hh:false,trip:null,override:false,startAt:0,fill:null,skipped:false,ready:false,bat:27.2,lpm:190};
+  this.cfg={window:{start:'22:00',end:'05:00'},start_below:85,stop_at:90,max_run_min:270,capacity_l:CAP,dry_run_a:4.0,rise_check_min:15,learned_lpm:190,resume_max:3,resume_window_min:30};
+  this.alarms=[];
+  // seed history
+  const H=[];for(let k=8;k>=1;k--){const s=new Date(this.now-k*864e5);s.setHours(22,1,0,0);const sp=55+Math.random()*25,ep=k===3?78:90,lit=(ep-sp)/100*CAP,lpm=180+Math.random()*20;H.push({start_ts:s.getTime()/1000,end_ts:s.getTime()/1000+lit/lpm*60,start_pct:sp,end_pct:ep,litres:Math.round(lit),run_s:Math.round(lit/lpm*60),flow_lpm:Math.round(lpm),i_avg:7.3,end_reason:k===3?'power_fail':'target'})}
+  this.hist=H;
+  this.fw='1.1.1';this.failNext=false;ingest('status',{online:true,fw:this.fw,build:'Dec 26 2026 14:20',partition:'app0',boot_ts:this.boot/1000});ingest('ota',{v:1,state:'idle',fw:this.fw});ingest('config',this.cfg);ingest('history',{fills:H});ingest('alarms',{active:[]});
+  this.ev('info','Demo started: the simulated board is online');
+  this.tick();this.t=setInterval(()=>this.tick(),1000);
+ }
+ stopSim(){clearInterval(this.t)}
+ mins(){const d=new Date(this.now);return d.getHours()*60+d.getMinutes()}
+ hm(s){const[a,b]=s.split(':');return +a*60+ +b}
+ inWin(m){const a=this.hm(this.cfg.window.start),b=this.hm(this.cfg.window.end);return a<b?m>=a&&m<b:m>=a||m<b}
+ minsLeft(m){const b=this.hm(this.cfg.window.end);return (b-m+1440)%1440}
+ supplyOk(){const m=this.mins();return this.s.cut<=0&&(m>=22*60||m<6*60)}
+ ev(type,msg,extra){ingest('event',Object.assign({v:1,ts:this.now/1000,type,msg},extra||{}))}
+ alarm(code,sev,on,msg,latched){
+  const i=this.alarms.findIndex(a=>a.code===code);
+  if(on&&i<0){this.alarms.push({code,sev,since:this.now/1000,latched:!!latched,msg});this.ev('alarm',msg,{code,state:'raised',sev})}
+  else if(!on&&i>=0){this.alarms.splice(i,1);this.ev('alarm','',{code,state:'cleared',sev})}
+  else return;
+  ingest('alarms',{active:this.alarms.slice()});
+ }
+ interlock(){const s=this.s;if(s.mode!=='auto')return'selector is in MANUAL';if(s.co!=='borewell')return'changeover is not at BOREWELL';if(!this.supplyOk())return'no healthy 3-phase supply';if(s.trip)return NAMES[s.trip]+' trip is latched, reset first';if(s.pct>=this.cfg.stop_at)return'tank is already at the stop level';if(s.hh)return'high-high float is tripped';return''}
+ start(by){const s=this.s;s.run=true;s.run_s=0;s.startAt=this.now;s.fill={start_ts:this.now/1000,start_pct:s.pct,by,iSum:0,n:0,lowI:0};this.ev('info','Pump started ('+by+')')}
+ stop(reason){const s=this.s;if(!s.run)return;s.run=false;s.resume=reason==='power_fail';const f=s.fill;if(f){const lit=(s.pct-f.start_pct)/100*CAP,rep={start_ts:f.start_ts,end_ts:this.now/1000,start_pct:f.start_pct,end_pct:s.pct,litres:Math.max(0,Math.round(lit)),run_s:s.run_s,flow_lpm:s.run_s?Math.round(lit/(s.run_s/60)):0,i_avg:f.n?+(f.iSum/f.n).toFixed(1):0,end_reason:reason};
+   if(rep.run_s>=300){this.hist.push(rep);if(this.hist.length>14)this.hist.shift();ingest('history',{fills:this.hist.slice()});if(reason==='target'&&rep.flow_lpm>50){this.cfg.learned_lpm=Math.round(.7*this.cfg.learned_lpm+.3*rep.flow_lpm);ingest('config',Object.assign({},this.cfg))}}
+   this.ev('fill_report','',Object.assign({type:'fill_report'},rep))}s.fill=null}
+ cmd(c){
+  const ack=(result,reason)=>setTimeout(()=>ingest('ack',{v:1,id:c.id,ts:this.now/1000,result,reason}),500);
+  const s=this.s;
+  if(c.op==='start'){const r=this.interlock();if(r)return ack('rejected',r);if(s.run)return ack('rejected','pump is already running');ack('accepted');setTimeout(()=>{this.start('remote');ack('done','contactor closed, current seen')},1500)}
+  else if(c.op==='stop'){if(!s.run)return ack('rejected','pump is not running');ack('accepted');setTimeout(()=>{this.stop('remote_stop');ack('done','contactor open')},1200)}
+  else if(c.op==='auto'){s.auto=!!c.args.enable;ack('done')}
+  else if(c.op==='override_last_start'){s.override=true;s.skipped=false;this.alarm('FILL_SKIPPED','info',false);ack('done','late start allowed for tonight')}
+  else if(c.op==='reset'){if(s.dry){return ack('rejected','dry run condition still present')}s.trip=null;s.resumes=[];this.alarms.filter(a=>a.latched).forEach(a=>this.alarm(a.code,a.sev,false));ack('done')}
+  else if(c.op==='ota'){
+   if(s.run)return ack('rejected','pump is running');
+   if(this.inWin(this.mins()))return ack('rejected','inside the fill window');
+   if(c.args.version===this.fw)return ack('rejected','board already runs this version');
+   if(this.ota)return ack('rejected','an update is already running');
+   ack('accepted');this.ota=true;let pct=0;const v=c.args.version,o=(state,p,msg)=>ingest('ota',{v:1,ts:this.now/1000,state,pct:p,target:v,fw:this.fw,msg});
+   const iv=setInterval(()=>{pct+=10;if(pct<=100){o('downloading',pct);return}clearInterval(iv);o('verifying',100);
+    setTimeout(()=>{o('rebooting',100);ingest('status',Object.assign({},S.status,{online:false}));
+     setTimeout(()=>{this.ota=false;if(this.failNext){this.failNext=false;$('sFail').textContent='Make the next update fail its self test';ingest('status',Object.assign({},S.status,{online:true,partition:'app0'}));o('rolled_back',-1,'new firmware failed its self test, back on '+this.fw)}
+      else{this.fw=v;ingest('status',Object.assign({},S.status,{online:true,fw:v,build:'Dec 28 2026 18:40',partition:S.status.partition==='app0'?'app1':'app0'}));o('success',100,'running '+v);this.ev('info','Firmware updated to '+v)}},4000)},1200)},700);
+  }
+  else if(c.op==='set'){Object.assign(this.cfg,{window:c.args.window,start_below:c.args.start_below,stop_at:c.args.stop_at});ingest('config',Object.assign({},this.cfg));ack('done','saved')}
+ }
+ tick(){
+  const s=this.s,c=this.cfg;this.now+=60000;const m=this.mins(),sup=this.supplyOk();
+  if(s.cut>0){s.cut--;if(s.cut===0){s.stab=1;this.alarm('POWER_FAIL','warn',false);this.ev('info','TNEB supply back')}}else if(s.stab>0)s.stab--;
+  // 21:00 readiness
+  if(m===21*60){const p=[];if(s.co!=='borewell')p.push('changeover not at BOREWELL');if(s.pct>=90)p.push('tank already full');this.ev('info','21:00 readiness check: '+(p.length?p.join(', '):'all good'))}
+  if(m===this.hm(c.window.start)){s.override=false;s.skipped=false;s.resumes=[];this.alarm('FILL_SKIPPED','info',false);this.alarm('SUPPLY_UNSTABLE','warn',false)}
+  if(s.resume&&!s.run&&(!this.inWin(m)||s.mode!=='auto'||s.trip||this.alarms.some(a=>a.latched)))s.resume=false;
+  // auto start
+  if(!s.run&&s.auto&&this.inWin(m)&&(s.pct<c.start_below||s.resume)&&!s.stab&&!this.interlock()&&!this.alarms.some(a=>a.latched)){
+   const need=(c.stop_at-s.pct)/100*CAP/c.learned_lpm;
+   const timeOk=need<=this.minsLeft(m);
+   if(s.resume){s.resumes=s.resumes.filter(t=>this.now-t<c.resume_window_min*60000);
+     if(s.resumes.length<c.resume_max){s.resumes.push(this.now);this.ev('info',timeOk?'Resuming the fill after a supply cut':'Resuming after supply cut; may not reach stop level before '+c.window.end);this.start('power resume')}
+     else{s.resume=false;this.alarm('SUPPLY_UNSTABLE','warn',true,c.resume_max+' restarts after supply cuts in '+c.resume_window_min+' min, auto restart stopped',true)}}
+   else if(timeOk||s.override)this.start('auto fill');
+   else if(!s.skipped){s.skipped=true;this.alarm('FILL_SKIPPED','info',true,`needs about ${Math.round(need)} min but only ${this.minsLeft(m)} min left in the window. Use "Allow tonight's late start" to fill anyway.`)}
+  }
+  // running
+  let I=[0,0,0];
+  if(s.run){
+   if(!sup){this.stop('power_fail')}
+   else if(s.co!=='borewell'){this.stop('fault')}
+   else if(s.mode!=='auto'){this.stop('local_stop')}
+   else{
+    s.run_s+=60;const base=s.dry?2.6:7.3;I=[base+Math.random()*.4,base+Math.random()*.4,base+Math.random()*.4].map(v=>+v.toFixed(1));
+    s.fill.iSum+=(I[0]+I[1]+I[2])/3;s.fill.n++;
+    if(!s.dry)s.pct=Math.min(100,s.pct+s.lpm/CAP*100*(0.95+Math.random()*.1));
+    if(I[0]<c.dry_run_a){s.fill.lowI++;if(s.fill.lowI>=2){s.trip='DRY_RUN';this.alarm('DRY_RUN','trip',true,'current fell to '+I[0]+' A, below '+c.dry_run_a+' A',true);this.stop('fault')}}
+    if(s.run&&s.pct>=95){s.hh=true;this.alarm('HH_FLOAT','trip',true,'stopped by float');this.stop('hh_float')}
+    else if(s.run&&s.pct>=c.stop_at)this.stop('target');
+    else if(s.run&&!this.inWin(m))this.stop('window_end');
+    else if(s.run&&s.run_s>=c.max_run_min*60){this.alarm('MAX_RUNTIME','warn',true,'',false);this.stop('max_run')}
+   }
+  }else if(m>6*60&&m<21*60)s.pct=Math.max(0,s.pct-0.03);
+  if(s.hh&&s.pct<93){s.hh=false;this.alarm('HH_FLOAT','trip',false)}
+  const sp=sup?{ok:true,ph:[1,1,1],v:410+Math.round(Math.random()*10)}:{ok:false,ph:[0,0,0],v:0};
+  ingest('telemetry',{v:1,ts:this.now/1000,seq:Math.floor(this.now/60000),
+   level:{pct:+s.pct.toFixed(1),litres:Math.round(s.pct/100*CAP),mA:+(4+16*s.pct/100*0.5/0.6).toFixed(2),ok:true},
+   pump:{state:s.trip&&!s.run?'tripped':s.run?'running':'stopped',run_s:s.run?s.run_s:0,by:s.run&&s.fill?s.fill.by:null,resume_pending:s.resume&&!s.run},
+   i:I,flow_lpm:s.run&&!s.dry?s.lpm:0,co:s.co,mode:s.mode,auto_fill:s.auto,supply:sp,
+   float:{hh:s.hh,ll:s.pct<10},bat:{v:s.cut<=0?27.2:25.6,on_mains:s.cut<=0},net:{rssi:-61},up_s:Math.round((this.now-this.boot)/1000)});
+ }
+}
+$('sCut').onclick=()=>{if(!sim)return;sim.s.cut=6;sim.alarm('POWER_FAIL','warn',true,'controller on battery, will re-check when supply returns');sim.tick()};
+$('sDry').onclick=()=>{if(!sim)return;sim.s.dry=!sim.s.dry;$('sDry').textContent=sim.s.dry?'Bring the water back':'Make the borewell run dry'};
+$('sCo').onclick=()=>{if(!sim)return;const s=sim.s;s.co=s.co==='borewell'?'vfd':'borewell';sim.ev('alarm','',{code:'CHANGEOVER_MOVED',state:'raised',sev:'info',msg:'now at '+CO[s.co]});$('sCo').textContent=s.co==='borewell'?'Move changeover to VFD feeder':'Move changeover back to BOREWELL';sim.tick()};
+$('sMan').onclick=()=>{if(!sim)return;const s=sim.s;s.mode=s.mode==='auto'?'manual':'auto';sim.alarm('SELECTOR_MANUAL','info',s.mode==='manual','remote control is off, local buttons only');$('sMan').textContent=s.mode==='auto'?'Switch selector to MANUAL':'Switch selector back to AUTO';sim.tick()};
+$('sDay').onclick=()=>{if(!sim)return;const d=new Date(sim.now);if(d.getHours()>=7)d.setDate(d.getDate()+1);d.setHours(6,59,0,0);sim.now=d.getTime();sim.tick()};
+$('sFail').onclick=()=>{if(!sim)return;sim.failNext=!sim.failNext;$('sFail').textContent=sim.failNext?'Next update will fail its self test':'Make the next update fail its self test'};
+$('sUse').onclick=()=>{if(!sim)return;sim.s.pct=Math.max(0,sim.s.pct-20);sim.tick()};
+
+// ---------- live ----------
+const base=()=>$('base').value.trim().replace(/\/+$/,'');
+try{const v=JSON.parse(localStorage.getItem('farmdash')||'{}');if(v.url)$('url').value=v.url;if(v.user)$('user').value=v.user;if(v.base)$('base').value=v.base;if(v.repo)$('repo').value=v.repo}catch(e){}
+$('cf').addEventListener('submit',e=>{
+ e.preventDefault();
+ if(client){client.end(true);client=null}
+ const url=$('url').value.trim();
+ if(!/^wss:\/\//.test(url)){$('liveNote').textContent='The address must start with wss:// so the connection is encrypted.';return}
+ if(!window.mqtt){$('liveNote').textContent='The MQTT library did not load. Check your internet connection and reload the page.';return}
+ try{localStorage.setItem('farmdash',JSON.stringify({url,user:$('user').value,base:base()}))}catch(e){}
+ S={tel:null,status:null,alarms:[],log:[],history:[],config:null,acks:[],last:0,ota:null};formTouched=false;
+ $('liveNote').textContent='Connecting...';
+ const fail=setTimeout(()=>{if(client&&!client.connected)$('liveNote').textContent='Still not connected. Inside Claude this is expected, because the page cannot reach outside servers. From your own copy, check the address, username, password and the broker\'s access rules.'},10000);
+ try{
+  client=mqtt.connect(url,{username:$('user').value,password:$('pw').value,clientId:'dash-'+Math.random().toString(16).slice(2,10),clean:true,keepalive:60,reconnectPeriod:5000,connectTimeout:10000,protocolVersion:4});
+ }catch(err){$('liveNote').textContent='Could not start the connection: '+err.message;return}
+ client.on('connect',()=>{clearTimeout(fail);$('liveNote').textContent='Connected to the broker. Waiting for the board.';client.subscribe(base()+'/#',{qos:1});render()});
+ client.on('error',err=>{$('liveNote').textContent='Broker error: '+(err&&err.message||err)});
+ client.on('close',render);
+ client.on('message',(topic,buf)=>{
+  const k=topic.slice(base().length+1);let o;
+  try{o=JSON.parse(buf.toString())}catch(e){return}
+  if(!o||typeof o!=='object')return;
+  const map={'ota':'ota','status':'status','telemetry':'telemetry','alarms':'alarms','history':'history','config':'config','event':'event','cmd/ack':'ack'};
+  if(map[k])ingest(map[k],o);
+ });
+});
+setInterval(()=>{if(src==='live')render()},30000);
+
+function setSrc(m){
+ src=m;$('tDemo').setAttribute('aria-pressed',m==='demo');$('tLive').setAttribute('aria-pressed',m==='live');
+ $('simSec').hidden=m!=='demo';$('liveSec').hidden=m!=='live';
+ S={tel:null,status:null,alarms:[],log:[],history:[],config:null,acks:[],last:0,ota:null};formTouched=false;
+ if(m==='demo'){if(client){client.end(true);client=null}sim=new Sim()}
+ else{if(sim){sim.stopSim();sim=null}}
+ render();
+}
+$('tDemo').onclick=()=>src!=='demo'&&setSrc('demo');
+$('tLive').onclick=()=>src!=='live'&&setSrc('live');
+setSrc(location.hash==='#live'?'live':'demo');
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
