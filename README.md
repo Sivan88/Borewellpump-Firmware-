@@ -28,7 +28,7 @@ esptool --chip esp32s3 --port COMx write-flash 0x0 BorewellController-1.2.0-full
 
 1. Open the release for the version you want and copy the link of
    `BorewellController-<version>.bin` (right-click > Copy link). It looks like
-   `https://github.com/Sivan88/Borewellpump-Firmware-/releases/download/v1.2.0/BorewellController-1.2.0.bin`
+   `https://github.com/Sivan88/Borewellpump-Firmware-/releases/download/1.2.0/BorewellController-1.2.0.bin`
 2. In the dashboard's firmware panel, enter the version, paste the link and paste
    the SHA-256 of the app image from `SHA256SUMS.txt`.
 3. The board downloads the image, checks the SHA-256 and installs it only when the
@@ -39,4 +39,4 @@ esptool --chip esp32s3 --port COMx write-flash 0x0 BorewellController-1.2.0-full
 
 | Version | Notes |
 | --- | --- |
-| v1.2.0 | First build for the ESP32-S3-N16R8 (16 MB). Compiled, not yet run on hardware. |
+| 1.2.0 | First build for the ESP32-S3-N16R8 (16 MB). Compiled, not yet run on hardware. |
