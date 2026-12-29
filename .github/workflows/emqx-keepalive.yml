@@ -1,0 +1,90 @@
+# Keeps the EMQX Serverless deployment alive while the board is not online yet.
+#
+# EMQX deletes a Serverless deployment after 30 days with no device data.
+# This workflow connects to the broker on the 1st and 16th of every month
+# (and whenever you press "Run workflow") and publishes one small,
+# non-retained message to farm/tvl1/keepalive with QoS 1.
+# The controller (farm/tvl1/bw1/cmd) and the dashboard (farm/tvl1/bw1/#)
+# do not subscribe to that topic, so they ignore it.
+#
+# Needs, once:
+#   - an EMQX user "keepalive" with one ACL rule: farm/tvl1/keepalive, Publish, Allow
+#   - a repository secret EMQX_KEEPALIVE_PASSWORD holding that user's password
+# The password is read only from the secret and is never printed.
+
+name: EMQX keep-alive
+
+on:
+  schedule:
+    # 03:17 UTC = 07:17 Dubai, on the 1st and 16th (at most 16 days apart).
+    - cron: '17 3 1,16 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emqx-keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MQTT_HOST: n616080e.aka.ap-southeast-1.emqxsl.com
+      MQTT_PORT: '8883'
+      MQTT_USER: keepalive
+      MQTT_TOPIC: farm/tvl1/keepalive
+    steps:
+      - name: Check the secret is set
+        env:
+          MQTT_PASSWORD: ${{ secrets.EMQX_KEEPALIVE_PASSWORD }}
+        run: |
+          if [ -z "$MQTT_PASSWORD" ]; then
+            echo "::error title=Secret missing::Add the repository secret EMQX_KEEPALIVE_PASSWORD (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "Secret EMQX_KEEPALIVE_PASSWORD is set."
+
+      - name: Install MQTT client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mosquitto-clients > /dev/null
+          mosquitto_pub --help | head -n 1
+
+      - name: Publish keep-alive message
+        env:
+          MQTT_PASSWORD: ${{ secrets.EMQX_KEEPALIVE_PASSWORD }}
+        run: |
+          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          msg="{\"source\":\"github-keepalive\",\"ts\":\"${ts}\",\"run\":\"${GITHUB_RUN_ID}\"}"
+          client_id="github-keepalive-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "Publishing to ${MQTT_TOPIC} on ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}: ${msg}"
+
+          set +e
+          out="$(timeout 60 mosquitto_pub -d -V mqttv5 \
+            -h "$MQTT_HOST" -p "$MQTT_PORT" \
+            --cafile /etc/ssl/certs/ca-certificates.crt \
+            -i "$client_id" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
+            -t "$MQTT_TOPIC" -q 1 -m "$msg" 2>&1)"
+          rc=$?
+          set -e
+          echo "$out"
+
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=Keep-alive failed::Could not connect or publish (exit code ${rc}). Check the keepalive user and password in EMQX and the secret."
+            exit 1
+          fi
+          if echo "$out" | grep -q "failed"; then
+            echo "::error title=Publish refused::The broker refused the message. Check the ACL rule: farm/tvl1/keepalive, Publish, Allow for user keepalive."
+            exit 1
+          fi
+          ack_rc="$(echo "$out" | sed -n 's/.*received PUBACK (Mid: [0-9]*, RC:\([0-9]*\)).*/\1/p' | tail -n 1)"
+          if [ -z "$ack_rc" ] || [ "$ack_rc" -ge 128 ]; then
+            echo "::error title=No acknowledgement::The broker did not confirm the message (PUBACK code '${ack_rc}')."
+            exit 1
+          fi
+          echo "Keep-alive sent and acknowledged by the broker (PUBACK code ${ack_rc})."
+          echo "### EMQX keep-alive sent" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published to \`${MQTT_TOPIC}\` at ${ts} UTC; broker acknowledged it." >> "$GITHUB_STEP_SUMMARY"

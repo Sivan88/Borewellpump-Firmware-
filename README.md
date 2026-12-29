@@ -59,6 +59,33 @@ attached. If a hash does not match, nothing is released and the run shows an err
 A version that already has a tag is skipped and never changed. A version with a `-`
 in it, such as `0.0.1-test`, becomes a pre-release and is never marked Latest.
 
+## Broker keep-alive (automatic)
+
+EMQX deletes a Serverless deployment after 30 days with no device data. Until the
+board is online and sending data, a second GitHub Action
+(`.github/workflows/emqx-keepalive.yml`) keeps the deployment alive. On the 1st and
+16th of each month at 03:17 UTC (07:17 Dubai) it connects to the broker over TLS
+(port 8883) and publishes one small, non-retained message with QoS 1 to
+`farm/tvl1/keepalive`. The controller and the dashboard do not subscribe to that
+topic, so they ignore it.
+
+It logs in as its own EMQX user, `keepalive`, which may only publish to
+`farm/tvl1/keepalive`. The password is kept only as the repository secret
+`EMQX_KEEPALIVE_PASSWORD`; it is never in this repo and never printed in the logs.
+
+Setup, once:
+
+1. In EMQX, add the user `keepalive` (Access Control > Authentication) and an
+   authorization rule for it: topic `farm/tvl1/keepalive`, Publish, Allow.
+2. In this repo, add the secret `EMQX_KEEPALIVE_PASSWORD` (Settings > Secrets and
+   variables > Actions > New repository secret).
+3. Open Actions > EMQX keep-alive > Run workflow, and check that the run is green.
+
+A failed run shows a red mark in the Actions tab, and GitHub emails the repo owner.
+GitHub pauses scheduled workflows in a public repo after 60 days with no activity
+in the repo (a push or a release counts); if that happens, the Actions tab shows a
+button to turn the workflow back on.
+
 ## Versions
 
 | Version | Notes |
