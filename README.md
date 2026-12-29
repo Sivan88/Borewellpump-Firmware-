@@ -65,18 +65,20 @@ EMQX deletes a Serverless deployment after 30 days with no device data. Until th
 board is online and sending data, a second GitHub Action
 (`.github/workflows/emqx-keepalive.yml`) keeps the deployment alive. On the 1st and
 16th of each month at 03:17 UTC (07:17 Dubai) it connects to the broker over TLS
-(port 8883) and publishes one small, non-retained message with QoS 1 to
-`farm/tvl1/keepalive`. The controller and the dashboard do not subscribe to that
-topic, so they ignore it.
+(port 8883), subscribes to `farm/tvl1/keepalive`, publishes one small,
+non-retained message there with QoS 1, and passes only when that same message
+comes back from EMQX (a full round trip). The controller and the dashboard do not
+subscribe to that topic, so they ignore it.
 
-It logs in as its own EMQX user, `keepalive`, which may only publish to
-`farm/tvl1/keepalive`. The password is kept only as the repository secret
+It logs in as its own EMQX user, `keepalive`, which may only publish and
+subscribe to `farm/tvl1/keepalive`. The password is kept only as the repository secret
 `EMQX_KEEPALIVE_PASSWORD`; it is never in this repo and never printed in the logs.
 
 Setup, once:
 
-1. In EMQX, add the user `keepalive` (Access Control > Authentication) and an
-   authorization rule for it: topic `farm/tvl1/keepalive`, Publish, Allow.
+1. In EMQX, add the user `keepalive` (Access Control > Authentication) and two
+   authorization rules for it on topic `farm/tvl1/keepalive`: Publish, Allow and
+   Subscribe, Allow.
 2. In this repo, add the secret `EMQX_KEEPALIVE_PASSWORD` (Settings > Secrets and
    variables > Actions > New repository secret).
 3. Open Actions > EMQX keep-alive > Run workflow, and check that the run is green.

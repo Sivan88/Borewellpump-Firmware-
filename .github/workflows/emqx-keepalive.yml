@@ -2,13 +2,15 @@
 #
 # EMQX deletes a Serverless deployment after 30 days with no device data.
 # This workflow connects to the broker on the 1st and 16th of every month
-# (and whenever you press "Run workflow") and publishes one small,
-# non-retained message to farm/tvl1/keepalive with QoS 1.
+# (and whenever you press "Run workflow"), subscribes to farm/tvl1/keepalive,
+# publishes one small non-retained message there with QoS 1, and passes only
+# when that same message (matched by this run's id) comes back from EMQX.
 # The controller (farm/tvl1/bw1/cmd) and the dashboard (farm/tvl1/bw1/#)
 # do not subscribe to that topic, so they ignore it.
 #
 # Needs, once:
-#   - an EMQX user "keepalive" with one ACL rule: farm/tvl1/keepalive, Publish, Allow
+#   - an EMQX user "keepalive" with two ACL rules on farm/tvl1/keepalive:
+#     Publish, Allow and Subscribe, Allow
 #   - a repository secret EMQX_KEEPALIVE_PASSWORD holding that user's password
 # The password is read only from the secret and is never printed.
 #
@@ -59,41 +61,88 @@ jobs:
           sudo apt-get install -y -qq mosquitto-clients > /dev/null
           mosquitto_pub --help | head -n 1
 
-      - name: Publish keep-alive message
+      - name: Send and receive back one keep-alive message
         env:
           MQTT_PASSWORD: ${{ secrets.EMQX_KEEPALIVE_PASSWORD }}
         run: |
           ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          msg="{\"source\":\"github-keepalive\",\"ts\":\"${ts}\",\"run\":\"${GITHUB_RUN_ID}\"}"
-          client_id="github-keepalive-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          echo "Publishing to ${MQTT_TOPIC} on ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}: ${msg}"
+          run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          msg="{\"source\":\"github-keepalive\",\"ts\":\"${ts}\",\"run\":\"${run_tag}\"}"
+          ca="--cafile /etc/ssl/certs/ca-certificates.crt"
+          sub_log="$(mktemp)"
 
+          # 1. Subscribe first, so the message can come back to us.
+          echo "Subscribing to ${MQTT_TOPIC} on ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}"
+          timeout 90 stdbuf -oL -eL mosquitto_sub -d -V mqttv5 \
+            -h "$MQTT_HOST" -p "$MQTT_PORT" $ca \
+            -i "github-keepalive-sub-${run_tag}" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
+            -t "$MQTT_TOPIC" -q 1 -C 1 -W 60 > "$sub_log" 2>&1 &
+          sub_pid=$!
+
+          suback=""
+          for i in $(seq 1 30); do
+            suback="$(sed -n 's/^Subscribed (mid: [0-9]*): \([0-9]*\).*/\1/p' "$sub_log" | head -n 1)"
+            [ -n "$suback" ] && break
+            kill -0 "$sub_pid" 2>/dev/null || break
+            sleep 1
+          done
+          if [ -z "$suback" ]; then
+            set +e; wait "$sub_pid"; rc=$?; set -e
+            cat "$sub_log"
+            echo "::error title=Subscribe failed::Could not connect or subscribe (exit code ${rc}). Check the keepalive user and password in EMQX and the secret."
+            exit 1
+          fi
+          if [ "$suback" -ge 128 ]; then
+            kill "$sub_pid" 2>/dev/null; cat "$sub_log"
+            echo "::error title=Subscribe refused::EMQX refused the subscription (code ${suback}). Add the ACL rule for user keepalive: farm/tvl1/keepalive, Subscribe, Allow."
+            exit 1
+          fi
+          echo "Subscribed (SUBACK code ${suback})."
+
+          # 2. Publish one message.
+          echo "Publishing: ${msg}"
           set +e
           out="$(timeout 60 mosquitto_pub -d -V mqttv5 \
-            -h "$MQTT_HOST" -p "$MQTT_PORT" \
-            --cafile /etc/ssl/certs/ca-certificates.crt \
-            -i "$client_id" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
+            -h "$MQTT_HOST" -p "$MQTT_PORT" $ca \
+            -i "github-keepalive-pub-${run_tag}" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
             -t "$MQTT_TOPIC" -q 1 -m "$msg" 2>&1)"
           rc=$?
           set -e
           echo "$out"
-
           if [ "$rc" -ne 0 ]; then
-            echo "::error title=Keep-alive failed::Could not connect or publish (exit code ${rc}). Check the keepalive user and password in EMQX and the secret."
+            kill "$sub_pid" 2>/dev/null
+            echo "::error title=Publish failed::Could not connect or publish (exit code ${rc}). Check the keepalive user and password in EMQX and the secret."
             exit 1
           fi
           if echo "$out" | grep -q "failed"; then
-            echo "::error title=Publish refused::The broker refused the message. Check the ACL rule: farm/tvl1/keepalive, Publish, Allow for user keepalive."
+            kill "$sub_pid" 2>/dev/null
+            echo "::error title=Publish refused::EMQX refused the message. Check the ACL rule for user keepalive: farm/tvl1/keepalive, Publish, Allow."
             exit 1
           fi
           ack_rc="$(echo "$out" | sed -n 's/.*received PUBACK (Mid: [0-9]*, RC:\([0-9]*\)).*/\1/p' | tail -n 1)"
           if [ -z "$ack_rc" ] || [ "$ack_rc" -ge 128 ]; then
-            echo "::error title=No acknowledgement::The broker did not confirm the message (PUBACK code '${ack_rc}')."
+            kill "$sub_pid" 2>/dev/null
+            echo "::error title=No acknowledgement::EMQX did not confirm the message (PUBACK code '${ack_rc}')."
             exit 1
           fi
-          echo "Keep-alive sent and acknowledged by the broker (PUBACK code ${ack_rc})."
-          echo "### EMQX keep-alive sent" >> "$GITHUB_STEP_SUMMARY"
-          echo "Published to \`${MQTT_TOPIC}\` at ${ts} UTC; broker acknowledged it." >> "$GITHUB_STEP_SUMMARY"
+          echo "EMQX acknowledged the message (PUBACK code ${ack_rc})."
+
+          # 3. Wait for the same message to come back.
+          set +e
+          wait "$sub_pid"; sub_rc=$?
+          set -e
+          echo "--- subscriber log ---"; cat "$sub_log"; echo "----------------------"
+          if ! grep -qF "\"run\":\"${run_tag}\"" "$sub_log"; then
+            if grep -q "PUBLISH" "$sub_log"; then
+              echo "::error title=Wrong message::A message came back, but not the one this run sent. Run the workflow again."
+            else
+              echo "::error title=Nothing came back::The message was sent but did not come back within 60 s (exit code ${sub_rc}). Most likely the ACL rule for user keepalive is missing: farm/tvl1/keepalive, Subscribe, Allow."
+            fi
+            exit 1
+          fi
+          echo "Round trip OK: sent and received this run's message (${run_tag})."
+          echo "### EMQX keep-alive round trip OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "Sent and received back on \`${MQTT_TOPIC}\` at ${ts} UTC (run ${run_tag})." >> "$GITHUB_STEP_SUMMARY"
 
   stay-enabled:
     needs: keepalive
