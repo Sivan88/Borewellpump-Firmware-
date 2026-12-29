@@ -1,15 +1,19 @@
 # Keeps the EMQX Serverless deployment alive while the board is not online yet.
 #
-# EMQX deletes a Serverless deployment after 30 days with no device data.
+# EMQX stops a Serverless deployment after 30 days with no client connections
+# (and deletes it after 30 more days stopped).
 # This workflow connects to the broker on the 1st and 16th of every month
-# (and whenever you press "Run workflow"), subscribes to farm/tvl1/keepalive,
-# publishes one small non-retained message there with QoS 1, and passes only
-# when that same message (matched by this run's id) comes back from EMQX.
+# (and whenever you press "Run workflow") and exchanges messages on two
+# topics for 60 seconds, so the traffic shows on EMQX's metrics:
+#   - a pinger publishes a ping to farm/tvl1/keepalive/ping once a second
+#   - a responder answers each ping on farm/tvl1/keepalive/pong
+#   - the pinger counts the pongs; the run passes if at least 90 % come back
+# All messages are QoS 1 and not retained, and carry this run's id.
 # The controller (farm/tvl1/bw1/cmd) and the dashboard (farm/tvl1/bw1/#)
-# do not subscribe to that topic, so they ignore it.
+# do not subscribe to these topics, so they ignore them.
 #
 # Needs, once:
-#   - an EMQX user "keepalive" with two ACL rules on farm/tvl1/keepalive:
+#   - an EMQX user "keepalive" with two ACL rules on farm/tvl1/keepalive/#:
 #     Publish, Allow and Subscribe, Allow
 #   - a repository secret EMQX_KEEPALIVE_PASSWORD holding that user's password
 # The password is read only from the secret and is never printed.
@@ -17,7 +21,7 @@
 # GitHub pauses scheduled workflows in a public repo after 60 days with no
 # repo activity. The second job, stay-enabled, asks GitHub's API to keep this
 # workflow enabled on every run (PUT .../actions/workflows/<file>/enable), which
-# resets that count. It adds no commits. It runs even if the publish failed,
+# resets that count. It adds no commits. It runs even if the exchange failed,
 # and the run still shows as failed in that case.
 
 name: EMQX keep-alive
@@ -61,88 +65,112 @@ jobs:
           sudo apt-get install -y -qq mosquitto-clients > /dev/null
           mosquitto_pub --help | head -n 1
 
-      - name: Send and receive back one keep-alive message
+      - name: Exchange ping and pong messages for 60 seconds
         env:
           MQTT_PASSWORD: ${{ secrets.EMQX_KEEPALIVE_PASSWORD }}
+          PING_SECONDS: '60'
         run: |
-          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Errors are handled explicitly below, so the shell must not stop on its own.
+          set +e +o pipefail
+          # Ping/pong exchange on two topics for PING_SECONDS seconds.
+          #   pinger:    publishes a ping to ${MQTT_TOPIC}/ping about once a second,
+          #              and listens on ${MQTT_TOPIC}/pong
+          #   responder: listens on ${MQTT_TOPIC}/ping and answers each ping on ${MQTT_TOPIC}/pong
           run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          msg="{\"source\":\"github-keepalive\",\"ts\":\"${ts}\",\"run\":\"${run_tag}\"}"
+          secs="${PING_SECONDS:-60}"
+          need=$(( secs * 9 / 10 ))
+          ping_t="${MQTT_TOPIC}/ping"
+          pong_t="${MQTT_TOPIC}/pong"
           ca="--cafile /etc/ssl/certs/ca-certificates.crt"
-          sub_log="$(mktemp)"
+          work="$(mktemp -d)"
+          common=(-V mqttv5 -h "$MQTT_HOST" -p "$MQTT_PORT" $ca -u "$MQTT_USER" -P "$MQTT_PASSWORD" -q 1)
 
-          # 1. Subscribe first, so the message can come back to us.
-          echo "Subscribing to ${MQTT_TOPIC} on ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}"
-          timeout 90 stdbuf -oL -eL mosquitto_sub -d -V mqttv5 \
-            -h "$MQTT_HOST" -p "$MQTT_PORT" $ca \
-            -i "github-keepalive-sub-${run_tag}" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
-            -t "$MQTT_TOPIC" -q 1 -C 1 -W 60 > "$sub_log" 2>&1 &
-          sub_pid=$!
+          stop_all() { pkill -f "github-keepalive-[a-z-]*-${run_tag}" 2>/dev/null || true; }
+          fail() { stop_all; echo "::error title=$1::$2"; exit 1; }
 
-          suback=""
-          for i in $(seq 1 30); do
-            suback="$(sed -n 's/^Subscribed (mid: [0-9]*): \([0-9]*\).*/\1/p' "$sub_log" | head -n 1)"
-            [ -n "$suback" ] && break
-            kill -0 "$sub_pid" 2>/dev/null || break
-            sleep 1
-          done
-          if [ -z "$suback" ]; then
-            set +e; wait "$sub_pid"; rc=$?; set -e
-            cat "$sub_log"
-            echo "::error title=Subscribe failed::Could not connect or subscribe (exit code ${rc}). Check the keepalive user and password in EMQX and the secret."
-            exit 1
-          fi
-          if [ "$suback" -ge 128 ]; then
-            kill "$sub_pid" 2>/dev/null; cat "$sub_log"
-            echo "::error title=Subscribe refused::EMQX refused the subscription (code ${suback}). Add the ACL rule for user keepalive: farm/tvl1/keepalive, Subscribe, Allow."
-            exit 1
-          fi
-          echo "Subscribed (SUBACK code ${suback})."
-
-          # 2. Publish one message.
-          echo "Publishing: ${msg}"
-          set +e
-          out="$(timeout 60 mosquitto_pub -d -V mqttv5 \
-            -h "$MQTT_HOST" -p "$MQTT_PORT" $ca \
-            -i "github-keepalive-pub-${run_tag}" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
-            -t "$MQTT_TOPIC" -q 1 -m "$msg" 2>&1)"
-          rc=$?
-          set -e
-          echo "$out"
-          if [ "$rc" -ne 0 ]; then
-            kill "$sub_pid" 2>/dev/null
-            echo "::error title=Publish failed::Could not connect or publish (exit code ${rc}). Check the keepalive user and password in EMQX and the secret."
-            exit 1
-          fi
-          if echo "$out" | grep -q "failed"; then
-            kill "$sub_pid" 2>/dev/null
-            echo "::error title=Publish refused::EMQX refused the message. Check the ACL rule for user keepalive: farm/tvl1/keepalive, Publish, Allow."
-            exit 1
-          fi
-          ack_rc="$(echo "$out" | sed -n 's/.*received PUBACK (Mid: [0-9]*, RC:\([0-9]*\)).*/\1/p' | tail -n 1)"
-          if [ -z "$ack_rc" ] || [ "$ack_rc" -ge 128 ]; then
-            kill "$sub_pid" 2>/dev/null
-            echo "::error title=No acknowledgement::EMQX did not confirm the message (PUBACK code '${ack_rc}')."
-            exit 1
-          fi
-          echo "EMQX acknowledged the message (PUBACK code ${ack_rc})."
-
-          # 3. Wait for the same message to come back.
-          set +e
-          wait "$sub_pid"; sub_rc=$?
-          set -e
-          echo "--- subscriber log ---"; cat "$sub_log"; echo "----------------------"
-          if ! grep -qF "\"run\":\"${run_tag}\"" "$sub_log"; then
-            if grep -q "PUBLISH" "$sub_log"; then
-              echo "::error title=Wrong message::A message came back, but not the one this run sent. Run the workflow again."
-            else
-              echo "::error title=Nothing came back::The message was sent but did not come back within 60 s (exit code ${sub_rc}). Most likely the ACL rule for user keepalive is missing: farm/tvl1/keepalive, Subscribe, Allow."
+          wait_suback() {  # $1 = log file, $2 = name
+            local code=""
+            for i in $(seq 1 30); do
+              code="$(sed -n 's/^Subscribed (mid: [0-9]*): \([0-9]*\).*/\1/p' "$1" | head -n 1)"
+              [ -n "$code" ] && break
+              sleep 1
+            done
+            if [ -z "$code" ]; then
+              cat "$1"
+              fail "Subscribe failed" "The $2 could not connect or subscribe. Check the keepalive user and password in EMQX and the secret."
             fi
-            exit 1
+            if [ "$code" -ge 128 ]; then
+              cat "$1"
+              fail "Subscribe refused" "EMQX refused the $2's subscription (code ${code}). The keepalive user needs: farm/tvl1/keepalive/#, Subscribe, Allow."
+            fi
+            echo "The $2 is subscribed (SUBACK code ${code})."
+          }
+
+          # 1. Responder: every ping that arrives is sent back as a pong.
+          echo "Starting the responder: ${ping_t} -> ${pong_t}"
+          ( timeout $(( secs + 60 )) stdbuf -oL -eL mosquitto_sub -d "${common[@]}" \
+              -i "github-keepalive-resp-sub-${run_tag}" -t "$ping_t" 2>&1 \
+            | tee "$work/resp-sub.log" \
+            | grep --line-buffered '^{"source":"github-keepalive","type":"ping"' \
+            | sed -u 's/"type":"ping"/"type":"pong"/' \
+            | timeout $(( secs + 60 )) stdbuf -oL -eL mosquitto_pub -d "${common[@]}" \
+                -i "github-keepalive-resp-pub-${run_tag}" -t "$pong_t" -l > "$work/resp-pub.log" 2>&1 ) &
+          wait_suback "$work/resp-sub.log" "responder"
+
+          # 2. Pinger's listener for pongs.
+          ( timeout $(( secs + 60 )) stdbuf -oL -eL mosquitto_sub -d "${common[@]}" \
+              -i "github-keepalive-pong-sub-${run_tag}" -t "$pong_t" > "$work/pong-sub.log" 2>&1 ) &
+          wait_suback "$work/pong-sub.log" "pinger"
+
+          # 3. Send one ping a second for $secs seconds, over one connection.
+          echo "Sending ${secs} pings on ${ping_t}, one a second"
+          for n in $(seq 1 "$secs"); do
+            echo "{\"source\":\"github-keepalive\",\"type\":\"ping\",\"run\":\"${run_tag}\",\"seq\":${n},\"ts\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+            sleep 1
+          done | timeout $(( secs + 60 )) mosquitto_pub -d "${common[@]}" \
+                   -i "github-keepalive-ping-pub-${run_tag}" -t "$ping_t" -l > "$work/ping-pub.log" 2>&1
+          ping_rc=$?
+
+          # 4. Give the last pongs a few seconds, then stop.
+          sleep 5
+          stop_all
+          sleep 1
+
+          pings_acked="$(grep -c 'received PUBACK (Mid: [0-9]*, RC:\([0-9]\|[0-9][0-9]\|1[01][0-9]\|12[0-7]\))' "$work/ping-pub.log" || true)"
+          pongs="$(grep -F "\"type\":\"pong\",\"run\":\"${run_tag}\"" "$work/pong-sub.log" | grep -o '"seq":[0-9]*' | sort -u | wc -l)"
+          answered="$(grep -c 'received PUBACK (Mid: [0-9]*, RC:\([0-9]\|[0-9][0-9]\|1[01][0-9]\|12[0-7]\))' "$work/resp-pub.log" || true)"
+
+          echo "Pings sent: ${secs}, acknowledged by EMQX: ${pings_acked}"
+          echo "Pongs sent by the responder and acknowledged: ${answered}"
+          echo "Pongs received back by the pinger: ${pongs} (need at least ${need})"
+          {
+            echo "### EMQX keep-alive ping/pong"
+            echo "| | Count |"
+            echo "| --- | --- |"
+            echo "| Pings sent on \`${ping_t}\` | ${secs} |"
+            echo "| Pings acknowledged by EMQX | ${pings_acked} |"
+            echo "| Pongs sent on \`${pong_t}\` | ${answered} |"
+            echo "| Pongs received back | ${pongs} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$ping_rc" -ne 0 ]; then
+            cat "$work/ping-pub.log" | tail -n 20
+            fail "Ping publisher failed" "The ping sender stopped with exit code ${ping_rc}. Check the keepalive user and password in EMQX and the secret."
           fi
-          echo "Round trip OK: sent and received this run's message (${run_tag})."
-          echo "### EMQX keep-alive round trip OK" >> "$GITHUB_STEP_SUMMARY"
-          echo "Sent and received back on \`${MQTT_TOPIC}\` at ${ts} UTC (run ${run_tag})." >> "$GITHUB_STEP_SUMMARY"
+          if grep -q "failed" "$work/ping-pub.log"; then
+            fail "Ping refused" "EMQX refused the pings. The keepalive user needs: farm/tvl1/keepalive/#, Publish, Allow."
+          fi
+          if grep -q "failed" "$work/resp-pub.log"; then
+            fail "Pong refused" "EMQX refused the pongs. The keepalive user needs: farm/tvl1/keepalive/#, Publish, Allow."
+          fi
+          if [ "$pongs" -eq 0 ]; then
+            echo "--- responder log (last 20 lines) ---"; tail -n 20 "$work/resp-sub.log"
+            fail "No pongs" "No pong came back. Most likely the keepalive user's rules still cover only farm/tvl1/keepalive: change both rules to farm/tvl1/keepalive/#."
+          fi
+          if [ "$pongs" -lt "$need" ]; then
+            fail "Too few pongs" "Only ${pongs} of ${secs} pings were answered (need ${need}). Run the workflow again; if it repeats, check EMQX's status."
+          fi
+          echo "Ping/pong OK: ${pongs} of ${secs} pings answered over ${secs} s."
 
   stay-enabled:
     needs: keepalive

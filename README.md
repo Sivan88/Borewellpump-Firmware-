@@ -61,23 +61,30 @@ in it, such as `0.0.1-test`, becomes a pre-release and is never marked Latest.
 
 ## Broker keep-alive (automatic)
 
-EMQX deletes a Serverless deployment after 30 days with no device data. Until the
-board is online and sending data, a second GitHub Action
-(`.github/workflows/emqx-keepalive.yml`) keeps the deployment alive. On the 1st and
-16th of each month at 03:17 UTC (07:17 Dubai) it connects to the broker over TLS
-(port 8883), subscribes to `farm/tvl1/keepalive`, publishes one small,
-non-retained message there with QoS 1, and passes only when that same message
-comes back from EMQX (a full round trip). The controller and the dashboard do not
-subscribe to that topic, so they ignore it.
+EMQX stops a Serverless deployment after 30 days with no client connections. Until
+the board is online, a GitHub Action (`.github/workflows/emqx-keepalive.yml`) keeps
+the deployment in use. On the 1st and 16th of each month at 03:17 UTC (07:17 Dubai),
+and whenever you press Run workflow, it connects to the broker over TLS (port 8883)
+and exchanges messages on two topics for 60 seconds, so the traffic shows on EMQX's
+metrics:
 
-It logs in as its own EMQX user, `keepalive`, which may only publish and
-subscribe to `farm/tvl1/keepalive`. The password is kept only as the repository secret
-`EMQX_KEEPALIVE_PASSWORD`; it is never in this repo and never printed in the logs.
+- a pinger publishes a ping to `farm/tvl1/keepalive/ping` once a second;
+- a responder answers each ping on `farm/tvl1/keepalive/pong`;
+- the pinger counts the pongs, and the run passes if at least 90 % come back.
+
+All messages are QoS 1, not retained, and carry the run's id. The run's summary
+shows how many pings and pongs went through. The controller and the dashboard do
+not subscribe to these topics, so they ignore them.
+
+All clients log in as their own EMQX user, `keepalive`, which may only publish and
+subscribe under `farm/tvl1/keepalive/#`. The password is kept only as the repository
+secret `EMQX_KEEPALIVE_PASSWORD`; it is never in this repo and never printed in the
+logs.
 
 Setup, once:
 
 1. In EMQX, add the user `keepalive` (Access Control > Authentication) and two
-   authorization rules for it on topic `farm/tvl1/keepalive`: Publish, Allow and
+   authorization rules for it on topic `farm/tvl1/keepalive/#`: Publish, Allow and
    Subscribe, Allow.
 2. In this repo, add the secret `EMQX_KEEPALIVE_PASSWORD` (Settings > Secrets and
    variables > Actions > New repository secret).
