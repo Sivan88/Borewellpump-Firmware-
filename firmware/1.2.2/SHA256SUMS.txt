@@ -1,0 +1,2 @@
+d2efdc84b36008f4f151ed8c69614768704c7367d4d4b51d74b25b243fedce5f  BorewellController-1.2.2.bin
+00298d485581085b9838b88a4d2ccd032222d47a54564961dca394a08cbc0bbe  BorewellController-1.2.2-full-flash.bin

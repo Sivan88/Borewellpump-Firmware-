@@ -27,7 +27,7 @@ The first flash must be done over USB with the full-flash image, because it
 writes the 16 MB partition table:
 
 ```
-esptool --chip esp32s3 --port COMx write-flash 0x0 BorewellController-1.2.0-full-flash.bin
+esptool --chip esp32s3 --port COMx write-flash 0x0 BorewellController-1.2.2-full-flash.bin
 ```
 
 ## OTA update from the dashboard
