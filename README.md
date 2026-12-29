@@ -41,6 +41,24 @@ esptool --chip esp32s3 --port COMx write-flash 0x0 BorewellController-1.2.0-full
    pump is stopped and outside the fill window. If the new firmware fails its
    self-test, the board rolls back to the previous version.
 
+## How releases are made (automatic)
+
+A GitHub Action (`.github/workflows/release-firmware.yml`) makes each release.
+Each build is pushed as text into a folder `firmware/<version>/`:
+
+| File | Use |
+| --- | --- |
+| `BorewellController-<version>.bin.b64` | App image as base64 text (required). |
+| `BorewellController-<version>-full-flash.bin.b64` | Full-flash image as base64 text (optional). |
+| `SHA256SUMS.txt` | SHA-256 of the decoded `.bin` files (required). |
+| `NOTES.md` | Release notes; the first line is the title (optional). |
+
+On push, the Action decodes the `.bin` files, checks every SHA-256 and creates the
+release with tag `<version>` (no `v`), with the `.bin` files and `SHA256SUMS.txt`
+attached. If a hash does not match, nothing is released and the run shows an error.
+A version that already has a tag is skipped and never changed. A version with a `-`
+in it, such as `0.0.1-test`, becomes a pre-release and is never marked Latest.
+
 ## Versions
 
 | Version | Notes |

@@ -1,0 +1,136 @@
+# Builds a GitHub Release from a base64 firmware folder.
+#
+# Push a folder firmware/<version>/ that holds:
+#   BorewellController-<version>.bin.b64             (required, app image for OTA)
+#   BorewellController-<version>-full-flash.bin.b64  (optional, first USB flash)
+#   SHA256SUMS.txt                                   (required, SHA-256 of the decoded .bin files)
+#   NOTES.md                                         (optional, first line = release title)
+#
+# The workflow decodes each .b64 file, checks every SHA-256, then creates the
+# release with tag <version> (no "v") and attaches the .bin files and SHA256SUMS.txt.
+# A version that already has a tag is skipped and never changed.
+# A version with a "-" in it (for example 0.0.1-test) becomes a pre-release
+# and is never marked Latest, so the dashboard's Check button ignores it.
+
+name: Release firmware
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-firmware
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Decode, verify and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          failed=0
+          made=0
+
+          for dir in firmware/*/; do
+            ver="$(basename "$dir")"
+
+            if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::warning::Skipping folder firmware/$ver: name is not a version like 1.2.2 or 0.0.1-test"
+              continue
+            fi
+
+            if gh api "repos/$REPO/git/ref/tags/$ver" --silent 2>/dev/null; then
+              echo "Tag $ver already exists, skipping (existing release is never changed)."
+              continue
+            fi
+
+            echo "::group::Version $ver"
+            app="BorewellController-$ver.bin"
+            full="BorewellController-$ver-full-flash.bin"
+            sums="$dir/SHA256SUMS.txt"
+            out="$RUNNER_TEMP/out-$ver"
+            rm -rf "$out"; mkdir -p "$out"
+
+            if [ ! -f "$dir/$app.b64" ]; then
+              echo "::error::firmware/$ver is missing $app.b64"; failed=1; echo "::endgroup::"; continue
+            fi
+            if [ ! -f "$sums" ]; then
+              echo "::error::firmware/$ver is missing SHA256SUMS.txt"; failed=1; echo "::endgroup::"; continue
+            fi
+
+            ok=1
+            assets=()
+            for name in "$app" "$full"; do
+              [ -f "$dir/$name.b64" ] || continue
+              if ! tr -d '\r\n\t ' < "$dir/$name.b64" | base64 --decode > "$out/$name"; then
+                echo "::error::$name.b64 is not valid base64"; ok=0; continue
+              fi
+              want="$(tr -d '\r' < "$sums" | awk -v f="$name" '{n=$2; sub(/^\*/,"",n)} n==f {print tolower($1); exit}')"
+              have="$(sha256sum "$out/$name" | awk '{print $1}')"
+              if [ -z "$want" ]; then
+                echo "::error::SHA256SUMS.txt has no line for $name"; ok=0; continue
+              fi
+              if [ "$want" != "$have" ]; then
+                echo "::error::SHA-256 mismatch for $name: expected $want, got $have"; ok=0; continue
+              fi
+              echo "$name OK  sha256 $have  ($(stat -c %s "$out/$name") bytes)"
+              assets+=("$out/$name")
+            done
+
+            if [ "$ok" != 1 ]; then
+              echo "::error::Version $ver not released: fix the files and push again."
+              failed=1; echo "::endgroup::"; continue
+            fi
+
+            tr -d '\r' < "$sums" > "$out/SHA256SUMS.txt"
+            assets+=("$out/SHA256SUMS.txt")
+
+            title="v$ver"
+            notes="$out/notes.md"
+            if [ -f "$dir/NOTES.md" ]; then
+              first="$(head -n 1 "$dir/NOTES.md" | tr -d '\r' | sed 's/^#* *//')"
+              [ -n "$first" ] && title="$first"
+              tail -n +2 "$dir/NOTES.md" | tr -d '\r' > "$notes"
+            else
+              : > "$notes"
+            fi
+            {
+              echo
+              echo "OTA link: https://github.com/$REPO/releases/download/$ver/$app"
+              echo
+              echo "SHA-256:"
+              echo '```'
+              cat "$out/SHA256SUMS.txt"
+              echo '```'
+            } >> "$notes"
+
+            flags=(--title "$title" --notes-file "$notes" --target "$TARGET_SHA")
+            if [[ "$ver" == *-* ]]; then
+              flags+=(--prerelease --latest=false)
+            else
+              flags+=(--latest)
+            fi
+
+            gh release create "$ver" "${assets[@]}" "${flags[@]}"
+            echo "Released $ver"
+            made=$((made + 1))
+            echo "::endgroup::"
+          done
+
+          echo "Releases created: $made"
+          exit "$failed"
