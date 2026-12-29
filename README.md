@@ -83,8 +83,11 @@ Setup, once:
 
 A failed run shows a red mark in the Actions tab, and GitHub emails the repo owner.
 GitHub pauses scheduled workflows in a public repo after 60 days with no activity
-in the repo (a push or a release counts); if that happens, the Actions tab shows a
-button to turn the workflow back on.
+in the repo. To stop that, each run has a second job, `stay-enabled`, that asks
+GitHub's API to keep this workflow enabled, which resets the 60-day count. It
+needs only the built-in token with `actions: write` for that job, and it adds no
+commits. If the schedule is ever paused anyway, the Actions tab shows a button to
+turn it back on.
 
 ## Versions
 

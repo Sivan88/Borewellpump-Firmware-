@@ -11,6 +11,12 @@
 #   - an EMQX user "keepalive" with one ACL rule: farm/tvl1/keepalive, Publish, Allow
 #   - a repository secret EMQX_KEEPALIVE_PASSWORD holding that user's password
 # The password is read only from the secret and is never printed.
+#
+# GitHub pauses scheduled workflows in a public repo after 60 days with no
+# repo activity. The second job, stay-enabled, asks GitHub's API to keep this
+# workflow enabled on every run (PUT .../actions/workflows/<file>/enable), which
+# resets that count. It adds no commits. It runs even if the publish failed,
+# and the run still shows as failed in that case.
 
 name: EMQX keep-alive
 
@@ -88,3 +94,26 @@ jobs:
           echo "Keep-alive sent and acknowledged by the broker (PUBACK code ${ack_rc})."
           echo "### EMQX keep-alive sent" >> "$GITHUB_STEP_SUMMARY"
           echo "Published to \`${MQTT_TOPIC}\` at ${ts} UTC; broker acknowledged it." >> "$GITHUB_STEP_SUMMARY"
+
+  stay-enabled:
+    needs: keepalive
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Keep this workflow enabled (resets GitHub's 60-day inactivity pause)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          workflow="${GITHUB_WORKFLOW_REF%%@*}"
+          workflow="${workflow#${GITHUB_REPOSITORY}/.github/workflows/}"
+          case "$workflow" in
+            *.yml|*.yaml) ;;
+            *) echo "::error title=Unexpected workflow path::${GITHUB_WORKFLOW_REF}"; exit 1 ;;
+          esac
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
+          echo "Workflow ${workflow} kept enabled."
+          echo "### Schedule kept enabled" >> "$GITHUB_STEP_SUMMARY"
+          echo "GitHub's 60-day inactivity count for \`${workflow}\` was reset." >> "$GITHUB_STEP_SUMMARY"
